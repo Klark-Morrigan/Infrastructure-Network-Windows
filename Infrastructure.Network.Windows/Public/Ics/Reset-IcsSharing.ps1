@@ -1,7 +1,8 @@
 <#
 .NOTES
-    Do not run this file directly. Dot-sourced by provision.ps1 and
-    by Assert-HostNetworkPreflight (the auto-repair path).
+    Do not run this file directly;
+    it is dot-sourced by provision.ps1
+    and by Assert-HostNetworkPreflight (the auto-repair path).
 #>
 
 # ---------------------------------------------------------------------------

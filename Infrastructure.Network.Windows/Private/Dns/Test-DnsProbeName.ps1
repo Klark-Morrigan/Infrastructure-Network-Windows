@@ -1,8 +1,10 @@
 <#
 .NOTES
-    Do not run this file directly. Dot-sourced by the module psm1. Internal:
-    the exported probes (Test-IcsDnsReachable / Test-HostDnsReachable) are the
-    supported surface, and they read as the question each caller is asking.
+    Do not run this file directly;
+    it is dot-sourced by the module psm1.
+
+    Internal: the exported probes (Test-IcsDnsReachable / Test-HostDnsReachable) are the supported surface,
+    and they read as the question each caller is asking.
 #>
 
 # ---------------------------------------------------------------------------

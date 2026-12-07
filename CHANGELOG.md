@@ -27,6 +27,19 @@ index below. Changes prior to 0.4.0 live in the git history and the tag list.
 
 ## [Unreleased]
 
+### Added
+
+- `Test-RouterSshPortProxyFirewall` checks that the relay's inbound firewall rule is present and enabled, and returns `{Ok, RuleName, Reason}`. It passes on a host without WSL, where no rule is needed.
+
+### Changed
+
+- `Test-RouterSshRelay` reports a third stage, `Firewall`, after a healthy banner: it fails when `Test-RouterSshPortProxyFirewall` does. Its loopback probe skips Windows Firewall, so in 1.5.0 a deleted rule read as a healthy relay while every WSL client was dropped at the listener. A healthy result's `Stage` is `Firewall` rather than `Banner`, and its `Reason` carries the firewall verdict.
+- The firewall rule's name and the WSL-adapter check each come from one private helper (`Get-RouterSshPortProxyFirewallRuleName`, `Test-WslAdapterPresence`) instead of a copy in every firewall function. Public signatures are unchanged.
+
+### Fixed
+
+- `Remove-RouterSshRelay` keeps the firewall rule while any portproxy still listens on its port. The rule is keyed on the listen port but the portproxies are removed by router IP, so a teardown for one router deleted the rule another router's relay still needed.
+
 ## [1.5.0] - 2026-09-17
 
 ### Changed
