@@ -14,6 +14,7 @@ index below. Changes prior to 0.4.0 live in the git history and the tag list.
 ## Contents
 
 - [Unreleased](#unreleased)
+- [1.6.0 - 2026-12-07](#160---2026-12-07)
 - [1.5.0 - 2026-09-17](#150---2026-09-17)
 - [1.4.0 - 2026-07-29](#140---2026-07-29)
 - [1.3.0 - 2026-06-25](#130---2026-06-25)
@@ -26,6 +27,8 @@ index below. Changes prior to 0.4.0 live in the git history and the tag list.
 - [0.4.0 - 2026-06-16](#040---2026-06-16)
 
 ## [Unreleased]
+
+## [1.6.0] - 2026-12-07
 
 ### Added
 
