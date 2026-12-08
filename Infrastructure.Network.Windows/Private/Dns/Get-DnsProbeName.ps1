@@ -1,8 +1,10 @@
 <#
 .NOTES
-    Do not run this file directly. Dot-sourced by the module psm1. Internal:
-    not exported, so callers outside the module cannot pin themselves to the
-    probe name.
+    Do not run this file directly;
+    it is dot-sourced by the module psm1.
+
+    Internal: not exported,
+    so callers outside the module cannot pin themselves to the probe name.
 #>
 
 # ---------------------------------------------------------------------------

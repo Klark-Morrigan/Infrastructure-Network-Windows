@@ -1,7 +1,9 @@
 <#
 .NOTES
-    Do not run this file directly. Dot-sourced by provision.ps1. Called by
-    Test-IcsDnsProxyReachable when the proxy stays unreachable after repair.
+    Do not run this file directly;
+    it is dot-sourced by provision.ps1.
+
+    Called by Test-IcsDnsProxyReachable when the proxy stays unreachable after repair.
 #>
 
 # ---------------------------------------------------------------------------

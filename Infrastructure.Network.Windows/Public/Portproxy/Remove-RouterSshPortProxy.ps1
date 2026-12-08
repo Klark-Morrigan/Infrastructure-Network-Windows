@@ -1,6 +1,7 @@
 <#
 .NOTES
-    Do not run this file directly. Dot-sourced by deprovision.ps1.
+    Do not run this file directly;
+    it is dot-sourced by deprovision.ps1.
 #>
 
 # ---------------------------------------------------------------------------
