@@ -7,7 +7,8 @@
 # ---------------------------------------------------------------------------
 # Test-RouterSshPortProxyFirewall
 #
-#   Checks that the inbound allow Set-RouterSshPortProxyFirewall lays is present and enabled.
+#   Checks that the inbound allow Set-RouterSshPortProxyFirewall lays is present, enabled,
+#   and scoped to WSL's current NAT network.
 #
 #   The read counterpart to that setter and its remover.
 #
@@ -29,7 +30,14 @@
 #
 #   A WSL-side probe remains the stronger check where one can run.
 #
-#   Passes on a host without WSL: no WSL client means no rule is needed.
+#   WHY THE SCOPE IS COMPARED.
+#
+#   WSL can move to another NAT network, such as when its saved one clashes with a network the host joins.
+#   A rule scoped to the old one is present and enabled but admits nothing from WSL.
+#
+#   Passes when WSL has never created its NAT network: there is no WSL client to admit.
+#   WSL's saved network holds while its VM is stopped,
+#   so the verdict does not depend on whether the VM happens to be running.
 #
 #   Returns a result object rather than throwing,
 #   matching the Test-* verb contract in this module.
@@ -58,10 +66,14 @@ function Test-RouterSshPortProxyFirewall {
         Reason = ''
     }
 
-    if (-not (Test-WslAdapterPresence)) {
+    $wslNetwork = Get-WslNatNetwork
+    if (-not $wslNetwork) {
 
         $result.Ok = $true
-        $result.Reason = "No WSL adapter on this host, so no firewall rule is needed for port $ListenPort."
+        $result.Reason =
+            "WSL has not created its NAT network on this host, " +
+            "so no firewall rule is needed for port $ListenPort."
+
         return $result
     }
 
@@ -98,7 +110,47 @@ function Test-RouterSshPortProxyFirewall {
         return $result
     }
 
+    # Windows Firewall reads an IPv4 subnet back in mask form,
+    # whichever form the rule was created with.
+    $expectedRemoteAddresses = @(
+        $wslNetwork.Network
+        ConvertTo-Ipv4MaskNotation -Subnet $wslNetwork.Network
+    )
+    $expectedScope = "from $($wslNetwork.Network) to $($wslNetwork.GatewayAddress)"
+
+    try {
+        $filters = @($enabledRules | Get-NetFirewallAddressFilter -ErrorAction Stop)
+    }
+    catch {
+
+        $result.Reason =
+            "Could not read the scope of the inbound firewall rule '$ruleName': " +
+            "$($_.Exception.Message) It must admit WSL $expectedScope."
+
+        return $result
+    }
+
+    $matchingFilters = @($filters | Where-Object {
+        (@($_.RemoteAddress) -join ',') -in $expectedRemoteAddresses -and
+        (@($_.LocalAddress) -join ',') -eq $wslNetwork.GatewayAddress
+    })
+
+    if ($matchingFilters.Count -eq 0) {
+
+        $actualScopes = @($filters | ForEach-Object {
+            "from $(@($_.RemoteAddress) -join ',') to $(@($_.LocalAddress) -join ',')"
+        })
+
+        $result.Reason =
+            "The inbound firewall rule '$ruleName' admits $($actualScopes -join '; '), " +
+            "but WSL's NAT network is now $expectedScope, " +
+            "so Windows Firewall drops WSL's connections to port $ListenPort. " +
+            $repairAdvice
+
+        return $result
+    }
+
     $result.Ok = $true
-    $result.Reason = "Inbound firewall rule '$ruleName' is present and enabled."
+    $result.Reason = "Inbound firewall rule '$ruleName' is present, enabled and admits WSL $expectedScope."
     return $result
 }

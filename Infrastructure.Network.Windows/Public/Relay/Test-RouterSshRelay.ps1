@@ -46,7 +46,8 @@
 #       which the message says rather than guessing between them.
 #
 #     Firewall - the relay forwards,
-#       but the inbound allow WSL needs is missing or disabled (Test-RouterSshPortProxyFirewall).
+#       but the inbound allow WSL needs is missing, disabled or scoped to another network
+#       (Test-RouterSshPortProxyFirewall).
 #
 #   SCOPE.
 #
@@ -57,7 +58,7 @@
 #   so on its own it would report a healthy relay while every WSL client is dropped at the listener.
 #
 #   The Firewall stage closes most of that gap by reading the rule:
-#   it catches a rule that was deleted or disabled.
+#   it catches a rule that was deleted, disabled or left on a network WSL no longer uses.
 #
 #   It cannot prove WSL traffic actually passes the rule.
 #

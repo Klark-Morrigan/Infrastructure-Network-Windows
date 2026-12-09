@@ -23,10 +23,8 @@
 #   Remove-RouterSshRelay owns that decision;
 #   this function removes the rule when asked.
 #
-#   Gated on a WSL adapter being present, mirroring the setter:
-#   the rule is only ever created when WSL is installed,
-#   the Windows Firewall cmdlets do not exist off-Windows,
-#   and a Windows dev box without WSL has no rule to remove.
+#   Not gated on WSL: a rule left behind after WSL is gone still admits traffic,
+#   so whatever exists is removed.
 #
 #   Idempotent: absent rule -> logs and returns.
 # ---------------------------------------------------------------------------
@@ -41,16 +39,8 @@ function Remove-RouterSshPortProxyFirewall {
         [int] $ListenPort = 2222
     )
 
-    if (-not (Test-WslAdapterPresence)) {
-
-        Write-Host (
-            "  [firewall] no vEthernet (WSL*) adapter found; " +
-            "skipping firewall removal (WSL probably not installed).")
-
-        return
-    }
-
-    $ruleName = Get-RouterSshPortProxyFirewallRuleName -ListenPort $ListenPort
+    $ruleName = Get-RouterSshPortProxyFirewallRuleName `
+        -ListenPort $ListenPort
 
     $existing = Get-NetFirewallRule `
         -DisplayName $ruleName `

@@ -5,10 +5,6 @@ BeforeAll {
     # Stubbing them as functions also lets the source run on Linux/Mac CI where the real cmdlets do not exist,
     # and shields a Windows dev box from a unit test mutating real firewall state.
     #
-    # WSL detection has its own suite.
-    #
-    function Test-WslAdapterPresence { }
-
     function Get-NetFirewallRule { param(
         [string] $DisplayName,
         $ErrorAction) }
@@ -22,36 +18,13 @@ BeforeAll {
 
 Describe 'Remove-RouterSshPortProxyFirewall' {
 
-    Context 'no WSL adapter present' {
+    Context 'matching rule exists' {
 
-        It 'skips removal without erroring' {
-
-            # ARRANGE
-            Mock Test-WslAdapterPresence { $false }
-            Mock Get-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
-
-            # ACT
-            Remove-RouterSshPortProxyFirewall
-
-            # ASSERT
-            Should -Invoke Get-NetFirewallRule `
-                -Times 0
-
-            Should -Invoke Remove-NetFirewallRule `
-                -Times 0
-        }
-    }
-
-    Context 'WSL adapter present, matching rule exists' {
-
+        # Not gated on WSL: a rule left behind after WSL is gone still admits traffic.
         It 'removes the rule by its port-keyed DisplayName' {
 
             # ARRANGE
             $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)'
-
-            Mock Test-WslAdapterPresence {
-                $true }
 
             Mock Get-NetFirewallRule { [PSCustomObject] @{
                 DisplayName = $expectedRuleName } }
@@ -71,12 +44,11 @@ Describe 'Remove-RouterSshPortProxyFirewall' {
         }
     }
 
-    Context 'WSL adapter present, no matching rule' {
+    Context 'no matching rule' {
 
         It 'does not call Remove-NetFirewallRule (idempotent)' {
 
             # ARRANGE
-            Mock Test-WslAdapterPresence { $true }
             Mock Get-NetFirewallRule { $null }
             Mock Remove-NetFirewallRule { }
 
@@ -95,9 +67,6 @@ Describe 'Remove-RouterSshPortProxyFirewall' {
 
             # ARRANGE
             $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/8222)'
-
-            Mock Test-WslAdapterPresence {
-                $true }
 
             Mock Get-NetFirewallRule { [PSCustomObject] @{
                 DisplayName = $expectedRuleName } }

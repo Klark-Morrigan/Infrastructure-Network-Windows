@@ -28,6 +28,19 @@ index below. Changes prior to 0.4.0 live in the git history and the tag list.
 
 ## [Unreleased]
 
+### Security
+
+- `Set-RouterSshPortProxyFirewall` scopes the relay's inbound allow from WSL's NAT subnet to the host's gateway address on it (for example `172.29.96.0/20` to `172.29.96.1`), read from the network WSL saves under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss`. Up to 1.6.0 it admitted all of `172.16.0.0/12`, which public networks hand out, so on such a network any client could reach the router's password SSH through the portproxy. Re-laying the relay migrates an existing rule; `-WslNatRange` still overrides the subnet.
+
+### Changed
+
+- `Test-RouterSshPortProxyFirewall` also fails when the rule is scoped to a network other than WSL's current one, naming both. That catches a rule still carrying the old range, and one left behind when WSL moves to another network.
+- `Remove-RouterSshPortProxyFirewall` removes the rule whether or not WSL is present, since a leftover rule still admits traffic.
+
+### Fixed
+
+- The firewall rule was laid, and `Test-RouterSshPortProxyFirewall` checked it, only while the WSL VM was running. Both judged WSL by its vEthernet adapter, which exists only while the VM runs, so re-laying the relay with the VM idle skipped the rule and the check passed. Both now read WSL's saved network, which holds while the VM is stopped.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
