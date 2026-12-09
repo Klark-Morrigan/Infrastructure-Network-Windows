@@ -1,7 +1,7 @@
 <#
 .NOTES
     Do not run this file directly;
-    it is dot-sourced by provision.ps1.
+    it is dot-sourced by the module psm1.
 #>
 
 # ---------------------------------------------------------------------------
@@ -64,16 +64,9 @@ function Set-RouterSshPortProxyFirewall {
         [string] $WslNatRange
     )
 
-    $wslNetwork = Get-WslNatNetwork
+    $scope = Get-RouterSshFirewallScope -WslNatRange $WslNatRange
 
-    $remoteAddress = if ($WslNatRange) {
-        $WslNatRange
-    }
-    elseif ($wslNetwork) {
-        $wslNetwork.Network
-    }
-
-    if (-not $remoteAddress) {
+    if (-not $scope) {
 
         Write-Host (
             "  [firewall] WSL has not created its NAT network on this host; " +
@@ -82,33 +75,25 @@ function Set-RouterSshPortProxyFirewall {
         return
     }
 
-    # Without a saved network there is no gateway to pin the local side to,
-    # so an explicit range alone leaves the local address open.
-    $localAddress = if ($wslNetwork) {
-        $wslNetwork.GatewayAddress
-    }
-    else {
-        'Any'
-    }
-
     $ruleName = Get-RouterSshPortProxyFirewallRuleName -ListenPort $ListenPort
 
-    $scope = "from $remoteAddress to $localAddress (WSL NAT network)"
+    $scopeText = Format-FirewallAddressScope `
+        -RemoteAddress $scope.RemoteAddress `
+        -LocalAddress $scope.LocalAddress
 
-    # Delete any existing same-named rule before re-adding,
-    # so the rule always carries the current scope.
-    $existing = Get-NetFirewallRule `
-        -DisplayName $ruleName `
-        -ErrorAction SilentlyContinue
+    # Clear before laying, so the rule always carries the current scope
+    # and no rule under the earlier name keeps admitting a broader one.
+    $removedNames = Clear-RouterSshPortProxyFirewallRules -ListenPort $ListenPort
 
-    if ($existing) {
+    if ($removedNames.Count -gt 0) {
 
-        Write-Host "  [firewall] inbound rule '$ruleName' present; refreshing to scope it $scope."
-        Remove-NetFirewallRule -DisplayName $ruleName
+        Write-Host (
+            "  [firewall] removed '$($removedNames -join "', '")'; " +
+            "laying '$ruleName' $scopeText (WSL NAT network).")
     }
     else {
 
-        Write-Host "  [firewall] adding inbound TCP/$ListenPort allow $scope"
+        Write-Host "  [firewall] adding inbound TCP/$ListenPort allow $scopeText (WSL NAT network)"
     }
 
     New-NetFirewallRule `
@@ -117,7 +102,7 @@ function Set-RouterSshPortProxyFirewall {
         -LocalPort $ListenPort `
         -Protocol TCP `
         -Action Allow `
-        -RemoteAddress $remoteAddress `
-        -LocalAddress $localAddress |
+        -RemoteAddress $scope.RemoteAddress `
+        -LocalAddress $scope.LocalAddress |
         Out-Null
 }

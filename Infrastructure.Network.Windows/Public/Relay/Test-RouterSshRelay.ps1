@@ -135,49 +135,20 @@ function Test-RouterSshRelay {
     $client = [System.Net.Sockets.TcpClient]::new()
     try {
 
-        # ConnectAsync + Wait rather than the synchronous Connect:
-        # the sync overload ignores any timeout
-        # and can hang on SYN retries for the OS default (~20s+),
-        # which is far too long for a gate.
-        $connectTask = $client.ConnectAsync($ListenAddress, $ListenPort)
+        $connection = Connect-TcpClient `
+            -Client $client `
+            -Address $ListenAddress `
+            -Port $ListenPort `
+            -TimeoutMilliseconds $timeoutMs
 
-        # Wait reports the two ways a connect can fail differently:
-        # an expired budget returns false, while a refusal FAULTS the task and is rethrown.
-        #
-        # Both mean nothing usable answered, so both take the verdict below -
-        # letting the fault escape would hand the generic catch the commonest failure of all
-        # and replace this advice with a .NET exception string.
-        #
-        $connectFault = ''
-        try {
-
-            $connected = $connectTask.Wait($timeoutMs) `
-                -and $client.Connected
-        }
-        catch {
-
-            $connected = $false
-
-            # Unwrap to the socket error:
-            # Wait raises AggregateException and PowerShell wraps that again,
-            # so the outer messages say only that something went wrong, not what.
-            $inner = $_.Exception
-
-            while ($inner.InnerException) {
-                $inner = $inner.InnerException
-            }
-
-            $connectFault = $inner.Message
-        }
-
-        if (-not $connected) {
+        if (-not $connection.Connected) {
 
             # The cause separates "refused at once" (no listener on the port)
             # from "no answer at all" (a black-holed port, or a host that never replied) -
             # same remedy, different thing to check first,
             # so it is reported rather than flattened into one sentence.
-            $cause = $connectFault `
-                ? "The connect failed: $connectFault" `
+            $cause = $connection.Fault `
+                ? "The connect failed: $($connection.Fault)" `
                 : "The connect did not complete within ${TimeoutSeconds}s."
 
             $result.Reason =
@@ -193,25 +164,15 @@ function Test-RouterSshRelay {
         # so anything that fails from here is the onward hop rather than the portproxy's existence.
         $result.Stage = 'Banner'
 
-        $stream = $client.GetStream()
-        $stream.ReadTimeout = $timeoutMs
-        $buffer = [byte[]]::new(255)
+        $reply = Read-SshBanner `
+            -Client $client `
+            -TimeoutMilliseconds $timeoutMs
 
-        try {
+        if ($reply.Outcome -eq 'TimedOut') {
 
-            $read = $stream.Read(
-                $buffer,
-                0,
-                $buffer.Length)
-        }
-        catch [System.IO.IOException] {
-
-            # A read timeout surfaces as IOException.
-            #
             # This is THE signature of the stale-forwarding bug,
             # so the message leads with it
             # while naming the other cause it is indistinguishable from.
-            #
             $result.Reason =
                 "Connected to $endpoint but no SSH banner arrived within " +
                 "${TimeoutSeconds}s. The portproxy is listening but its " +
@@ -225,7 +186,7 @@ function Test-RouterSshRelay {
             return $result
         }
 
-        if ($read -le 0) {
+        if ($reply.Outcome -eq 'Closed') {
 
             $result.Reason =
                 "Connected to $endpoint but the connection closed without " +
@@ -239,11 +200,7 @@ function Test-RouterSshRelay {
         # before anything else (RFC 4253 s4.2),
         # so the prefix is a sufficient and cheap proof that we reached sshd
         # rather than some other listener that happens to hold the port.
-        $banner = [System.Text.Encoding]::ASCII.GetString(
-                $buffer,
-                0,
-                $read).
-            Trim()
+        $banner = $reply.Text
 
         $result.Banner = $banner
 
@@ -264,7 +221,7 @@ function Test-RouterSshRelay {
 
         if (-not $firewall.Ok) {
 
-            $result.Reason = `
+            $result.Reason =
                 "SSH relay forwards on $endpoint ($banner), but WSL cannot reach it. $($firewall.Reason)"
 
             return $result

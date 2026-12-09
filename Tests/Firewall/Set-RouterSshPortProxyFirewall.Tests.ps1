@@ -5,15 +5,11 @@ BeforeAll {
     # Stubbing them as functions also lets the source run on Linux/Mac CI where the real cmdlets do not exist,
     # and shields a Windows dev box that DOES have them from a unit test mutating real firewall state.
     #
-    # Reading WSL's saved network has its own suite.
+    # Working out the scope and clearing older rules each have their own suite.
     #
-    function Get-WslNatNetwork { }
+    function Get-RouterSshFirewallScope { param([string] $WslNatRange) }
 
-    function Get-NetFirewallRule { param(
-        [string] $DisplayName,
-        $ErrorAction) }
-
-    function Remove-NetFirewallRule { param([string] $DisplayName) }
+    function Clear-RouterSshPortProxyFirewallRules { param([int] $ListenPort) }
 
     function New-NetFirewallRule { param(
         [string] $DisplayName,
@@ -24,27 +20,33 @@ BeforeAll {
         [string] $RemoteAddress,
         [string] $LocalAddress) }
 
-    # The rule name is a pure format; it runs for real.
+    # The rule name and the scope wording are pure formats; they run for real.
+    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Firewall\Format-FirewallAddressScope.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Firewall\Get-RouterSshPortProxyFirewallRuleName.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Public\Firewall\Set-RouterSshPortProxyFirewall.ps1"
 
-    function New-WslNatNetwork {
+    function New-WslScope {
         [PSCustomObject] @{
-            Network = '172.29.96.0/20'
-            GatewayAddress = '172.29.96.1' }
+            RemoteAddress = '172.29.96.0/20'
+            LocalAddress = '172.29.96.1' }
+    }
+
+    function New-NoRemovedRules {
+        , [string[]] @()
     }
 }
 
 Describe 'Set-RouterSshPortProxyFirewall' {
 
-    Context 'WSL has no saved NAT network' {
+    Context 'nothing to scope the rule to' {
 
-        It 'skips the rule add without erroring' {
+        # No WSL network and no supplied range: there is no client to admit.
+        It 'lays no rule and clears none' {
 
             # ARRANGE
-            Mock Get-WslNatNetwork { $null }
+            Mock Get-RouterSshFirewallScope { $null }
+            Mock Clear-RouterSshPortProxyFirewallRules { New-NoRemovedRules }
             Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
 
             # ACT
             Set-RouterSshPortProxyFirewall
@@ -53,24 +55,23 @@ Describe 'Set-RouterSshPortProxyFirewall' {
             Should -Invoke New-NetFirewallRule `
                 -Times 0
 
-            Should -Invoke Remove-NetFirewallRule `
+            Should -Invoke Clear-RouterSshPortProxyFirewallRules `
                 -Times 0
         }
     }
 
-    Context 'WSL NAT network saved, no existing rule' {
+    Context 'a scope is known' {
 
         # Scoped to WSL's own network on both sides,
         # so a client on the host's LAN never matches it.
-        It 'creates an inbound TCP allow from the WSL subnet to the WSL gateway' {
+        It 'creates an inbound TCP allow carrying the scope' {
 
             # ARRANGE
-            $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)'
+            $expectedRuleName = 'Router SSH relay: WSL to host portproxy (TCP/2222)'
 
-            Mock Get-WslNatNetwork { New-WslNatNetwork }
-            Mock Get-NetFirewallRule { $null }
+            Mock Get-RouterSshFirewallScope { New-WslScope }
+            Mock Clear-RouterSshPortProxyFirewallRules { New-NoRemovedRules }
             Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
 
             # ACT
             Set-RouterSshPortProxyFirewall
@@ -90,29 +91,41 @@ Describe 'Set-RouterSshPortProxyFirewall' {
                 }
         }
 
-        It 'does not attempt a delete when there is nothing to refresh' {
+        # Clearing first means a refresh can never leave an older,
+        # broader rule admitting traffic beside the new one.
+        It 'clears the port''s existing rules, then lays the rule' {
 
             # ARRANGE
-            Mock Get-WslNatNetwork { New-WslNatNetwork }
-            Mock Get-NetFirewallRule { $null }
+            Mock Get-RouterSshFirewallScope {
+                New-WslScope }
+
+            Mock Clear-RouterSshPortProxyFirewallRules {
+                , [string[]] @('Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)') }
+
             Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
 
             # ACT
             Set-RouterSshPortProxyFirewall
 
             # ASSERT
-            Should -Invoke Remove-NetFirewallRule `
-                -Times 0
+            Should -Invoke Clear-RouterSshPortProxyFirewallRules `
+                -Times 1 `
+                -Exactly `
+                -ParameterFilter {
+                    $ListenPort -eq 2222
+                }
+
+            Should -Invoke New-NetFirewallRule `
+                -Times 1 `
+                -Exactly
         }
 
-        It 'passes the operator-supplied ListenPort through' {
+        It 'passes the operator-supplied ListenPort to the rule and to the clearing' {
 
             # ARRANGE
-            Mock Get-WslNatNetwork { New-WslNatNetwork }
-            Mock Get-NetFirewallRule { $null }
+            Mock Get-RouterSshFirewallScope { New-WslScope }
+            Mock Clear-RouterSshPortProxyFirewallRules { New-NoRemovedRules }
             Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
 
             # ACT
             Set-RouterSshPortProxyFirewall -ListenPort 8222
@@ -122,96 +135,34 @@ Describe 'Set-RouterSshPortProxyFirewall' {
                 -Times 1 `
                 -Exactly `
                 -ParameterFilter {
-                    $LocalPort -eq 8222
+                    $LocalPort -eq 8222 `
+                        -and $DisplayName -eq 'Router SSH relay: WSL to host portproxy (TCP/8222)'
+                }
+
+            Should -Invoke Clear-RouterSshPortProxyFirewallRules `
+                -Times 1 `
+                -Exactly `
+                -ParameterFilter {
+                    $ListenPort -eq 8222
                 }
         }
 
-        It 'scopes the remote side to an operator-supplied WslNatRange' {
+        It 'asks for the scope with the operator-supplied WslNatRange' {
 
             # ARRANGE
-            Mock Get-WslNatNetwork { New-WslNatNetwork }
-            Mock Get-NetFirewallRule { $null }
+            Mock Get-RouterSshFirewallScope { New-WslScope }
+            Mock Clear-RouterSshPortProxyFirewallRules { New-NoRemovedRules }
             Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
 
             # ACT
             Set-RouterSshPortProxyFirewall -WslNatRange '172.29.112.0/20'
 
             # ASSERT
-            Should -Invoke New-NetFirewallRule `
+            Should -Invoke Get-RouterSshFirewallScope `
                 -Times 1 `
                 -Exactly `
                 -ParameterFilter {
-                    $RemoteAddress -eq '172.29.112.0/20' `
-                        -and $LocalAddress -eq '172.29.96.1'
-                }
-        }
-    }
-
-    Context 'WSL has no saved NAT network, operator supplies a range' {
-
-        # Without a saved network there is no gateway to pin to,
-        # so only the supplied remote range narrows the rule.
-        It 'lays the rule with the supplied range and any local address' {
-
-            # ARRANGE
-            Mock Get-WslNatNetwork { $null }
-            Mock Get-NetFirewallRule { $null }
-            Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
-
-            # ACT
-            Set-RouterSshPortProxyFirewall -WslNatRange '172.29.112.0/20'
-
-            # ASSERT
-            Should -Invoke New-NetFirewallRule `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $RemoteAddress -eq '172.29.112.0/20' `
-                        -and $LocalAddress -eq 'Any'
-                }
-        }
-    }
-
-    Context 'WSL NAT network saved, matching rule already exists' {
-
-        # A same-named rule laid with an older, broader scope
-        # is migrated by deleting and re-adding it.
-        #
-        # Both calls must fire.
-        #
-        It 'refreshes the rule (delete + re-add) so it carries the current scope' {
-
-            # ARRANGE
-            $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)'
-
-            Mock Get-WslNatNetwork {
-                New-WslNatNetwork }
-
-            Mock Get-NetFirewallRule { [PSCustomObject] @{
-                DisplayName = $expectedRuleName } }
-
-            Mock New-NetFirewallRule { }
-            Mock Remove-NetFirewallRule { }
-
-            # ACT
-            Set-RouterSshPortProxyFirewall
-
-            # ASSERT
-            Should -Invoke Remove-NetFirewallRule `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $DisplayName -eq $expectedRuleName
-                }
-
-            Should -Invoke New-NetFirewallRule `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $RemoteAddress -eq '172.29.96.0/20' `
-                        -and $LocalAddress -eq '172.29.96.1'
+                    $WslNatRange -eq '172.29.112.0/20'
                 }
         }
     }

@@ -49,21 +49,29 @@ The wrappers stay because the name at a call site is what says which of the two 
 | Function | What it does |
 |---|---|
 | `Get-NetshPortProxyRules` | Pure parser over `netsh interface portproxy show v4tov4`. Returns `[PSCustomObject]@{ ListenAddress; ListenPort; ConnectAddress; ConnectPort }` per rule. |
-| `Set-RouterSshPortProxy` | Idempotent `<listen>:<port> -> <connect>:22` portproxy rule. Skips when a matching rule is already present; deletes-and-re-adds when the connect target has drifted; adds fresh when absent. Default listen `0.0.0.0:2222` so WSL2 NAT-mode guests can reach the host loopback. |
+| `Remove-RouterSshPortProxy` | Teardown counterpart: removes every portproxy rule that forwards to a router's `<connect>:22`, whatever listen address each binds. Keyed on the connect target because netsh portproxy state survives VM and switch teardown, so rules would otherwise pile up per router IP. Idempotent; a failed delete is warned, not thrown. |
+| `Set-RouterSshPortProxy` | Lays the `<listen>:<port> -> <connect>:22` portproxy rule. Always deletes and re-adds a rule already on the listen target, even an identical one: the rule text survives a router or switch rebuild while the forwarding behind it goes stale, and only a re-add rebinds it. Adds fresh when absent. Default listen `0.0.0.0:2222` so WSL2 NAT-mode guests can reach it on the host's WSL-side address. |
 
 ### Firewall
 
 | Function | What it does |
 |---|---|
 | `Set-RouterSshPortProxyFirewall` | Windows Defender Firewall companion for `Set-RouterSshPortProxy`. Inbound TCP allow from WSL's NAT subnet to the host's gateway address on it (for example `172.29.96.0/20` to `172.29.96.1`), read from the network WSL saves in the registry; `-WslNatRange` overrides the subnet. The portproxy listens on every host address, so this scope is what keeps the router's password SSH off the host's LAN: a LAN client connects to the LAN address and never matches. A broad range such as `172.16.0.0/12` is not used because public networks hand out addresses from it. Not interface-pinned, since WSL regenerates its adapter's GUID. Refreshed (delete + re-add) each run, which also migrates older, broader rules. Skipped when WSL has never created its NAT network. |
-| `Test-RouterSshPortProxyFirewall` | Checks the inbound allow is present, enabled and scoped to WSL's current NAT network; returns `{Ok, RuleName, Reason}`. A configuration read because a host-side probe connects over loopback, which skips Windows Firewall: a missing or stale rule leaves the relay answering on the host and dead from WSL. Proves the rule's configuration, not that WSL traffic passes it. Passes when WSL has never created its NAT network. |
-| `Remove-RouterSshPortProxyFirewall` | Teardown counterpart: removes the rule if it exists, whatever WSL's state. |
+| `Test-RouterSshPortProxyFirewall` | Checks the inbound allow is present, enabled and scoped to WSL's current NAT network; returns `{Ok, RuleName, Reason}`. A configuration read because a host-side probe connects over loopback, which skips Windows Firewall: a missing or stale rule leaves the relay answering on the host and dead from WSL. Proves the rule's configuration, not that WSL traffic passes it. Passes when WSL has never created its NAT network. Takes the same `-WslNatRange` as the setter, for a rule laid with one. |
+| `Remove-RouterSshPortProxyFirewall` | Teardown counterpart: removes the rule if it exists, whatever WSL's state, along with any rule left under the name earlier versions used. |
 
-The rule's name comes from the private `Get-RouterSshPortProxyFirewallRuleName`,
-so the setter, the remover and the check cannot disagree on it.
-WSL's network comes from the private `Get-WslNatNetwork`, which reads what WSL saves under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss`.
-That holds while the WSL VM is stopped, where its vEthernet adapter does not exist,
-so whether the rule is laid or passes does not depend on whether the VM happens to be running.
+Four private functions keep the setter, the remover and the check in agreement:
+
+- `Get-RouterSshFirewallScope` works out the scope once (a supplied range, else WSL's saved network),
+  so the check compares the rule against exactly what the setter lays.
+  Pass the same `-WslNatRange` to both when a rule was laid with one.
+- `Get-RouterSshPortProxyFirewallRuleName` is the rule's name,
+  and `Get-RouterSshPortProxyFirewallLegacyRuleName` the one rules carried up to 1.6.0.
+- `Clear-RouterSshPortProxyFirewallRules` removes the rule under either name.
+  The setter clears before it lays, so a host provisioned by an earlier version heals on the next re-lay.
+- `Get-WslNatNetwork` reads what WSL saves under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss`.
+  That holds while the WSL VM is stopped, where its vEthernet adapter does not exist,
+  so whether the rule is laid or passes does not depend on whether the VM happens to be running.
 
 ### Relay
 
@@ -117,23 +125,33 @@ Infrastructure.Network.Windows/
       Get-DnsProbeName.ps1
       Test-DnsProbeName.ps1
     Firewall/
+      Clear-RouterSshPortProxyFirewallRules.ps1
       ConvertTo-Ipv4MaskNotation.ps1
+      Format-FirewallAddressScope.ps1
+      Get-RouterSshFirewallScope.ps1
+      Get-RouterSshPortProxyFirewallLegacyRuleName.ps1
       Get-RouterSshPortProxyFirewallRuleName.ps1
+      Test-FirewallAddressFilterScope.ps1
+    Relay/
+      Connect-TcpClient.ps1
+      Read-SshBanner.ps1
     Wsl/
       Get-WslNatNetwork.ps1
   Public/
     Adapter/
       Get-WirelessNetAdapter.ps1
     Ics/
-      Reset-IcsSharing.ps1
-      Test-IcsDnsReachable.ps1
-      Test-HostDnsReachable.ps1
       Get-IcsDnsFailureDiagnostics.ps1
+      Reset-IcsSharing.ps1
+      Test-HostDnsReachable.ps1
       Test-IcsDnsProxyReachable.ps1
+      Test-IcsDnsReachable.ps1
     Portproxy/
       Get-NetshPortProxyRules.ps1
+      Remove-RouterSshPortProxy.ps1
       Set-RouterSshPortProxy.ps1
     Firewall/
+      Remove-RouterSshPortProxyFirewall.ps1
       Set-RouterSshPortProxyFirewall.ps1
       Test-RouterSshPortProxyFirewall.ps1
     Relay/
@@ -146,7 +164,8 @@ Infrastructure.Network.Windows/
       Test-WslRouterReachability.ps1
 Tests/
   Adapter/, Ics/, Portproxy/, Firewall/, Relay/, Profile/, Probes/   # mirror of Public/
-  Dns/, Firewall/, Wsl/                                              # mirror of Private/
+  Dns/, Firewall/, Relay/, Wsl/                                      # mirror of Private/
+  Relay/TcpTestPeers.ps1                                             # loopback peers shared by the Relay suites
 .github/workflows/
   ci-yaml.yml                 # Delegates to Common-Automation reusable ci-yaml.yml
   ci-bash.yml                 # Delegates to Common-Automation reusable ci-bash.yml
@@ -161,12 +180,13 @@ scripts/
 ## Installation
 
 ```powershell
-Install-Module Infrastructure.Network.Windows -MinimumVersion 0.1.0
+Install-Module Infrastructure.Network.Windows
 Import-Module Infrastructure.Network.Windows
 ```
 
-`Infrastructure.Wsl >= 0.1.0` is listed in `RequiredModules` and auto-installed
-by `Install-Module` / auto-imported by `Import-Module`.
+`Infrastructure.Wsl >= 1.0.0` and `Common.PowerShell >= 9.0.0` are listed in `RequiredModules`,
+so `Install-Module` installs them and `Import-Module` imports them.
+The manifest is the source for those versions.
 
 ## Local tests
 

@@ -1,11 +1,17 @@
 BeforeAll {
 
-    # Reading WSL's saved network has its own suite; stubbed here so each test decides it.
+    # Working out the expected scope, and judging a filter against it, each have their own suite;
+    # stubbed here so each test decides them.
     #
     # The firewall cmdlets are stubbed so the source runs on a host without them
     # and never reads real firewall state.
     #
-    function Get-WslNatNetwork { }
+    function Get-RouterSshFirewallScope { param([string] $WslNatRange) }
+
+    function Test-FirewallAddressFilterScope { param(
+        $AddressFilter,
+        [string] $RemoteAddress,
+        [string] $LocalAddress) }
 
     function Get-NetFirewallRule { param(
         [string] $DisplayName,
@@ -15,15 +21,15 @@ BeforeAll {
         [Parameter(ValueFromPipeline)] $AssociatedNetFirewallRule,
         $ErrorAction) process { } }
 
-    # The rule name and the mask conversion are pure formats; they run for real.
-    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Firewall\ConvertTo-Ipv4MaskNotation.ps1"
+    # The rule name and the scope wording are pure formats; they run for real.
+    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Firewall\Format-FirewallAddressScope.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Firewall\Get-RouterSshPortProxyFirewallRuleName.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Public\Firewall\Test-RouterSshPortProxyFirewall.ps1"
 
-    function New-WslNatNetwork {
+    function New-WslScope {
         [PSCustomObject] @{
-            Network = '172.29.96.0/20'
-            GatewayAddress = '172.29.96.1' }
+            RemoteAddress = '172.29.96.0/20'
+            LocalAddress = '172.29.96.1' }
     }
 
     # Windows Firewall reads an IPv4 subnet back in mask form.
@@ -40,10 +46,10 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     #
     # Failing here would send an operator to repair a rule that has no reader.
     #
-    It 'passes without reading the firewall when WSL has no saved NAT network' {
+    It 'passes without reading the firewall when there is nothing to scope a rule to' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork { $null }
+        Mock Get-RouterSshFirewallScope { $null }
         Mock Get-NetFirewallRule { }
 
         # ACT
@@ -61,15 +67,20 @@ Describe 'Test-RouterSshPortProxyFirewall' {
 
         # ARRANGE
         $expectedReason =
-            "Inbound firewall rule 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)' " +
+            "Inbound firewall rule 'Router SSH relay: WSL to host portproxy (TCP/2222)' " +
             "is present, enabled and admits WSL from 172.29.96.0/20 to 172.29.96.1."
 
-        Mock Get-WslNatNetwork { New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope {
+            New-WslScope }
 
         Mock Get-NetFirewallRule { [PSCustomObject] @{
             Enabled = 'True' } }
 
-        Mock Get-NetFirewallAddressFilter { New-WslScopedAddressFilter }
+        Mock Get-NetFirewallAddressFilter {
+            New-WslScopedAddressFilter }
+
+        Mock Test-FirewallAddressFilterScope {
+            $true }
 
         # ACT
         $actualResult = Test-RouterSshPortProxyFirewall
@@ -79,25 +90,44 @@ Describe 'Test-RouterSshPortProxyFirewall' {
         $actualResult.Reason | Should -Be $expectedReason
     }
 
-    # The prefix form is what the setter passes,
-    # so a rule read back that way is just as correct.
-    It 'accepts a remote scope stored in prefix form' {
+    # The filter is judged against the same scope the setter lays,
+    # so a rule laid with a supplied range is not reported as stale.
+    It 'judges the rule against the scope for an operator-supplied WslNatRange' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork { New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope { [PSCustomObject] @{
+            RemoteAddress = '172.29.112.0/20'
+            LocalAddress = '172.29.96.1' } }
 
         Mock Get-NetFirewallRule { [PSCustomObject] @{
             Enabled = 'True' } }
 
-        Mock Get-NetFirewallAddressFilter { [PSCustomObject] @{
-            RemoteAddress = '172.29.96.0/20'
-            LocalAddress = '172.29.96.1' } }
+        Mock Get-NetFirewallAddressFilter {
+            New-WslScopedAddressFilter }
+
+        Mock Test-FirewallAddressFilterScope {
+            $true }
 
         # ACT
-        $actualResult = Test-RouterSshPortProxyFirewall
+        $actualResult = Test-RouterSshPortProxyFirewall -WslNatRange '172.29.112.0/20'
 
         # ASSERT
         $actualResult.Ok | Should -BeTrue
+
+        Should -Invoke Get-RouterSshFirewallScope `
+            -Times 1 `
+            -Exactly `
+            -ParameterFilter {
+                $WslNatRange -eq '172.29.112.0/20'
+            }
+
+        Should -Invoke Test-FirewallAddressFilterScope `
+            -Times 1 `
+            -Exactly `
+            -ParameterFilter {
+                $RemoteAddress -eq '172.29.112.0/20' `
+                    -and $LocalAddress -eq '172.29.96.1'
+            }
     }
 
     # WSL moved to another network, or the rule predates WSL-scoped rules:
@@ -105,7 +135,8 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     It 'fails and names both scopes when the rule is scoped to another network' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork { New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope {
+            New-WslScope }
 
         Mock Get-NetFirewallRule { [PSCustomObject] @{
             Enabled = 'True' } }
@@ -113,6 +144,9 @@ Describe 'Test-RouterSshPortProxyFirewall' {
         Mock Get-NetFirewallAddressFilter { [PSCustomObject] @{
             RemoteAddress = '172.16.0.0/255.240.0.0'
             LocalAddress = 'Any' } }
+
+        Mock Test-FirewallAddressFilterScope {
+            $false }
 
         # ACT
         $actualResult = Test-RouterSshPortProxyFirewall
@@ -128,12 +162,14 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     It 'fails and quotes the error when the scope cannot be read' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork { New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope {
+            New-WslScope }
 
         Mock Get-NetFirewallRule { [PSCustomObject] @{
             Enabled = 'True' } }
 
-        Mock Get-NetFirewallAddressFilter { throw 'Access is denied.' }
+        Mock Get-NetFirewallAddressFilter {
+            throw 'Access is denied.' }
 
         # ACT
         $actualResult = Test-RouterSshPortProxyFirewall
@@ -148,7 +184,7 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     It 'fails with the re-lay advice when the rule is missing' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork { New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope { New-WslScope }
         Mock Get-NetFirewallRule { }
 
         # ACT
@@ -159,7 +195,7 @@ Describe 'Test-RouterSshPortProxyFirewall' {
             Should -BeFalse
 
         $actualResult.Reason |
-            Should -BeLike "No inbound firewall rule 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)'*"
+            Should -BeLike "No inbound firewall rule 'Router SSH relay: WSL to host portproxy (TCP/2222)'*"
 
         $actualResult.Reason |
             Should -BeLike '*Set-RouterSshRelay -ConnectAddress <router-ip>*'
@@ -168,8 +204,8 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     It 'fails when the rule exists but is disabled' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork {
-            New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope {
+            New-WslScope }
 
         Mock Get-NetFirewallRule { [PSCustomObject] @{
             Enabled = 'False' } }
@@ -187,8 +223,8 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     It 'passes when any one of several same-named rules is enabled' {
 
         # ARRANGE
-        Mock Get-WslNatNetwork {
-            New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope {
+            New-WslScope }
 
         Mock Get-NetFirewallRule {
             [PSCustomObject] @{
@@ -196,7 +232,11 @@ Describe 'Test-RouterSshPortProxyFirewall' {
             [PSCustomObject] @{
                 Enabled = 'True' } }
 
-        Mock Get-NetFirewallAddressFilter { New-WslScopedAddressFilter }
+        Mock Get-NetFirewallAddressFilter {
+            New-WslScopedAddressFilter }
+
+        Mock Test-FirewallAddressFilterScope {
+            $true }
 
         # ACT
         $actualResult = Test-RouterSshPortProxyFirewall
@@ -208,15 +248,19 @@ Describe 'Test-RouterSshPortProxyFirewall' {
     It 'looks the rule up under the name for an operator-supplied port' {
 
         # ARRANGE
-        $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/8222)'
+        $expectedRuleName = 'Router SSH relay: WSL to host portproxy (TCP/8222)'
 
-        Mock Get-WslNatNetwork {
-            New-WslNatNetwork }
+        Mock Get-RouterSshFirewallScope {
+            New-WslScope }
 
         Mock Get-NetFirewallRule { [PSCustomObject] @{
             Enabled = 'True' } }
 
-        Mock Get-NetFirewallAddressFilter { New-WslScopedAddressFilter }
+        Mock Get-NetFirewallAddressFilter {
+            New-WslScopedAddressFilter }
+
+        Mock Test-FirewallAddressFilterScope {
+            $true }
 
         # ACT
         $actualResult = Test-RouterSshPortProxyFirewall -ListenPort 8222
@@ -234,15 +278,15 @@ Describe 'Test-RouterSshPortProxyFirewall' {
 
     # Callers gate on .Ok and display .Reason,
     # so every exit path carries the same fields.
-    It 'returns the same shape when a WSL network is saved: <WslNetworkSaved>' -ForEach @(
-        @{ WslNetworkSaved = $true }
-        @{ WslNetworkSaved = $false }
+    It 'returns the same shape when a scope is known: <ScopeKnown>' -ForEach @(
+        @{ ScopeKnown = $true }
+        @{ ScopeKnown = $false }
     ) {
 
         # ARRANGE
         $expectedFields = @('Ok', 'RuleName', 'Reason')
 
-        Mock Get-WslNatNetwork { if ($WslNetworkSaved) { New-WslNatNetwork } }
+        Mock Get-RouterSshFirewallScope { if ($ScopeKnown) { New-WslScope } }
         Mock Get-NetFirewallRule { }
 
         # ACT

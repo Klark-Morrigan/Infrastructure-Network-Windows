@@ -34,8 +34,10 @@ index below. Changes prior to 0.4.0 live in the git history and the tag list.
 
 ### Changed
 
-- `Test-RouterSshPortProxyFirewall` also fails when the rule is scoped to a network other than WSL's current one, naming both. That catches a rule still carrying the old range, and one left behind when WSL moves to another network.
+- `Test-RouterSshPortProxyFirewall` also fails when the rule's scope is not the one the setter lays, naming both. That catches a rule still carrying the old range, and one left behind when WSL moves to another network. It takes the setter's `-WslNatRange`, so a rule laid with a supplied range is judged against that range.
+- The relay's firewall rule is named `Router SSH relay: WSL to host portproxy (TCP/<port>)`, for what it does rather than for the tool that laid it. The setter and the remover also delete a rule left under the name used up to 1.6.0, so re-laying or tearing down the relay cleans it up.
 - `Remove-RouterSshPortProxyFirewall` removes the rule whether or not WSL is present, since a leftover rule still admits traffic.
+- The firewall scope, the rule clearing, and the relay probe's timed connect and banner read each live in one private function. Public signatures are otherwise unchanged.
 
 ### Fixed
 

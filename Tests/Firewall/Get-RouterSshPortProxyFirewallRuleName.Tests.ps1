@@ -10,7 +10,7 @@ Describe 'Get-RouterSshPortProxyFirewallRuleName' {
     It 'names the rule for the listen port' {
 
         # ARRANGE
-        $expectedName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)'
+        $expectedName = 'Router SSH relay: WSL to host portproxy (TCP/2222)'
 
         # ACT
         $actualName = Get-RouterSshPortProxyFirewallRuleName -ListenPort 2222
@@ -22,7 +22,7 @@ Describe 'Get-RouterSshPortProxyFirewallRuleName' {
     It 'carries an operator-supplied port in the name' {
 
         # ARRANGE
-        $expectedName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/8222)'
+        $expectedName = 'Router SSH relay: WSL to host portproxy (TCP/8222)'
 
         # ACT
         $actualName = Get-RouterSshPortProxyFirewallRuleName -ListenPort 8222

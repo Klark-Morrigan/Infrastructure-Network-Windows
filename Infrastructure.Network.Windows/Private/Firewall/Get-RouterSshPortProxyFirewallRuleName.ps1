@@ -21,6 +21,10 @@
 #
 #   Keyed on the listen port alone,
 #   so one rule serves every portproxy that listens on that port.
+#
+#   The name says what the rule is for, not which tool laid it.
+#
+#   Rules laid under the earlier name are found through Get-RouterSshPortProxyFirewallLegacyRuleName.
 # ---------------------------------------------------------------------------
 
 function Get-RouterSshPortProxyFirewallRuleName {
@@ -32,5 +36,5 @@ function Get-RouterSshPortProxyFirewallRuleName {
         [int] $ListenPort
     )
 
-    "Vm-Provisioner: WSL -> router SSH portproxy (TCP/$ListenPort)"
+    "Router SSH relay: WSL to host portproxy (TCP/$ListenPort)"
 }

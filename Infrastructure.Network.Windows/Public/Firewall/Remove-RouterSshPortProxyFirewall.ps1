@@ -1,7 +1,7 @@
 <#
 .NOTES
     Do not run this file directly;
-    it is dot-sourced by deprovision.ps1.
+    it is dot-sourced by the module psm1.
 #>
 
 # ---------------------------------------------------------------------------
@@ -13,7 +13,8 @@
 #   so the firewall surface is torn down symmetrically with the portproxy itself
 #   rather than lingering after the router is gone.
 #
-#   The rule is found by the same port-keyed name the setter gives it.
+#   The rule is found by the same port-keyed name the setter gives it,
+#   and a rule left under the earlier name goes with it.
 #
 #   ListenPort defaults to 2222, the same default the setter uses.
 #
@@ -39,19 +40,13 @@ function Remove-RouterSshPortProxyFirewall {
         [int] $ListenPort = 2222
     )
 
-    $ruleName = Get-RouterSshPortProxyFirewallRuleName `
-        -ListenPort $ListenPort
+    $removedNames = Clear-RouterSshPortProxyFirewallRules -ListenPort $ListenPort
 
-    $existing = Get-NetFirewallRule `
-        -DisplayName $ruleName `
-        -ErrorAction SilentlyContinue
+    if ($removedNames.Count -eq 0) {
 
-    if (-not $existing) {
-
-        Write-Host "  [firewall] no inbound rule '$ruleName' - nothing to remove."
+        Write-Host "  [firewall] no inbound rule for the TCP/$ListenPort relay - nothing to remove."
         return
     }
 
-    Write-Host "  [firewall] removing inbound rule '$ruleName'."
-    Remove-NetFirewallRule -DisplayName $ruleName
+    Write-Host "  [firewall] removed inbound rule '$($removedNames -join "', '")'."
 }

@@ -4,36 +4,15 @@ BeforeAll {
     # so it is stubbed and mocked per scenario.
     function Test-RouterSshPortProxyFirewall { param([int] $ListenPort) }
 
+    # The connect and the banner read run for real: they are the wire behaviour under test.
+    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Relay\Connect-TcpClient.ps1"
+    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Relay\Read-SshBanner.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Public\Relay\Test-RouterSshRelay.ps1"
 
-    # These tests drive REAL loopback sockets rather than mocking TcpClient.
-    #
-    # The whole value of this function is what actually happens on the wire -
-    # a mocked socket would assert the test's own fiction
-    # and prove nothing about the failure mode the probe exists to catch.
-    #
     # Hence the Integration name:
-    # they need no Docker and run in the normal suite,
+    # these suites need no Docker and run in the normal suite,
     # but they are not unit tests and their cost is real socket time, not CPU.
-
-    # A listener that is Start()ed but never Accept()s.
-    #
-    # The OS completes the TCP handshake from the backlog,
-    # so a client connects successfully and then waits forever for data -
-    # which is EXACTLY the stale-forwarding signature:
-    # iphlpsvc accepts on the host and never delivers the onward hop.
-    #
-    # No background thread needed for this one.
-    #
-    function New-SilentListener {
-
-        $listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback,
-            0)
-
-        $listener.Start()
-        return $listener
-    }
+    . "$PSScriptRoot\TcpTestPeers.ps1"
 
     # Probes a listener that accepts one connection and writes $Payload
     # (or closes immediately when $Payload is empty),
@@ -46,76 +25,21 @@ BeforeAll {
     function Invoke-ProbeAgainstResponder {
         param([string] $Payload)
 
-        $listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback,
-            0)
-
-        $listener.Start()
-
-        # $using: rather than -ArgumentList:
-        # a thread job runs in-process,
-        # so the listener object crosses by reference with no serialization,
-        # and it keeps PSScriptAnalyzer's new-runspace scope rule satisfied without a suppression.
-        $job = Start-ThreadJob -ScriptBlock {
-
-            $client = ($using:listener).AcceptTcpClient()
-            $stream = $client.GetStream()
-            $payloadIn = $using:Payload
-
-            if ($payloadIn) {
-
-                $bytes = [System.Text.Encoding]::ASCII.GetBytes($payloadIn)
-
-                $stream.Write(
-                    $bytes,
-                    0,
-                    $bytes.Length)
-
-                $stream.Flush()
-            }
-
-            # Closing without writing is the "connection closed without a banner" case;
-            # closing after writing is harmless (the probe has already read what it needs).
-            $client.Close()
-        }
+        $responder = Start-OneShotResponder -Payload $Payload
 
         try {
 
-            $port = $listener.LocalEndpoint.Port
-
             return [PSCustomObject] @{
-                Port = $port
+                Port = $responder.Port
                 Result = Test-RouterSshRelay `
-                    -ListenPort $port `
+                    -ListenPort $responder.Port `
                     -TimeoutSeconds 5
             }
         }
         finally {
 
-            $job |
-                Remove-Job `
-                    -Force `
-                    -ErrorAction SilentlyContinue
-
-            $listener.Stop()
+            Stop-OneShotResponder -Responder $responder
         }
-    }
-
-    # A port nothing is listening on.
-    #
-    # Bind an ephemeral port, note it, then release it -
-    # far more reliable than hoping a hardcoded port is free.
-    #
-    function Get-UnusedPort {
-
-        $probe = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback,
-            0)
-
-        $probe.Start()
-        $port = $probe.LocalEndpoint.Port
-        $probe.Stop()
-        return $port
     }
 }
 
@@ -144,7 +68,8 @@ Describe 'Test-RouterSshRelay' {
         # A short budget can expire at the same instant the refusal arrives
         # and mask the fault path entirely.
         #
-        $script:refused = Test-RouterSshRelay -ListenPort (Get-UnusedPort)
+        $script:refused = Test-RouterSshRelay `
+            -ListenPort (Get-UnusedPort)
 
         # Kept open for the whole Describe:
         # unlike the responder it serves any number of probes,

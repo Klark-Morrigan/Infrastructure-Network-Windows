@@ -1,95 +1,74 @@
 BeforeAll {
 
-    # Stub the Windows Firewall cmdlets so the source can be dot-sourced and every call Mocked per test.
-    #
-    # Stubbing them as functions also lets the source run on Linux/Mac CI where the real cmdlets do not exist,
-    # and shields a Windows dev box from a unit test mutating real firewall state.
-    #
-    function Get-NetFirewallRule { param(
-        [string] $DisplayName,
-        $ErrorAction) }
+    # Finding and deleting the rules has its own suite;
+    # stubbed here so no test touches real firewall state.
+    function Clear-RouterSshPortProxyFirewallRules { param([int] $ListenPort) }
 
-    function Remove-NetFirewallRule { param([string] $DisplayName) }
-
-    # The rule name is a pure format; it runs for real.
-    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Firewall\Get-RouterSshPortProxyFirewallRuleName.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Public\Firewall\Remove-RouterSshPortProxyFirewall.ps1"
 }
 
 Describe 'Remove-RouterSshPortProxyFirewall' {
 
-    Context 'matching rule exists' {
+    # Not gated on WSL: a rule left behind after WSL is gone still admits traffic.
+    It 'clears the rules of the default listen port' {
 
-        # Not gated on WSL: a rule left behind after WSL is gone still admits traffic.
-        It 'removes the rule by its port-keyed DisplayName' {
+        # ARRANGE
+        Mock Clear-RouterSshPortProxyFirewallRules {
+            , [string[]] @('Router SSH relay: WSL to host portproxy (TCP/2222)') }
 
-            # ARRANGE
-            $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/2222)'
+        # ACT
+        Remove-RouterSshPortProxyFirewall
 
-            Mock Get-NetFirewallRule { [PSCustomObject] @{
-                DisplayName = $expectedRuleName } }
-
-            Mock Remove-NetFirewallRule { }
-
-            # ACT
-            Remove-RouterSshPortProxyFirewall
-
-            # ASSERT
-            Should -Invoke Remove-NetFirewallRule `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $DisplayName -eq $expectedRuleName
-                }
-        }
+        # ASSERT
+        Should -Invoke Clear-RouterSshPortProxyFirewallRules `
+            -Times 1 `
+            -Exactly `
+            -ParameterFilter {
+                $ListenPort -eq 2222
+            }
     }
 
-    Context 'no matching rule' {
+    It 'returns without erroring when there was no rule (idempotent)' {
 
-        It 'does not call Remove-NetFirewallRule (idempotent)' {
+        # ARRANGE
+        Mock Clear-RouterSshPortProxyFirewallRules { , [string[]] @() }
 
-            # ARRANGE
-            Mock Get-NetFirewallRule { $null }
-            Mock Remove-NetFirewallRule { }
+        # ACT
+        $actualCall = { Remove-RouterSshPortProxyFirewall }
 
-            # ACT
-            Remove-RouterSshPortProxyFirewall
-
-            # ASSERT
-            Should -Invoke Remove-NetFirewallRule `
-                -Times 0
-        }
+        # ASSERT
+        $actualCall | Should -Not -Throw
     }
 
-    Context 'operator-supplied ListenPort' {
+    It 'clears the rules of an operator-supplied listen port' {
 
-        It 'targets the rule named for that port' {
+        # ARRANGE
+        Mock Clear-RouterSshPortProxyFirewallRules { , [string[]] @() }
 
-            # ARRANGE
-            $expectedRuleName = 'Vm-Provisioner: WSL -> router SSH portproxy (TCP/8222)'
+        # ACT
+        Remove-RouterSshPortProxyFirewall -ListenPort 8222
 
-            Mock Get-NetFirewallRule { [PSCustomObject] @{
-                DisplayName = $expectedRuleName } }
+        # ASSERT
+        Should -Invoke Clear-RouterSshPortProxyFirewallRules `
+            -Times 1 `
+            -Exactly `
+            -ParameterFilter {
+                $ListenPort -eq 8222
+            }
+    }
 
-            Mock Remove-NetFirewallRule { }
+    # The function reports on the console only;
+    # a stray return value would leak into a caller's pipeline.
+    It 'emits nothing' {
 
-            # ACT
-            Remove-RouterSshPortProxyFirewall -ListenPort 8222
+        # ARRANGE
+        Mock Clear-RouterSshPortProxyFirewallRules {
+            , [string[]] @('Router SSH relay: WSL to host portproxy (TCP/2222)') }
 
-            # ASSERT
-            Should -Invoke Get-NetFirewallRule `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $DisplayName -eq $expectedRuleName
-                }
+        # ACT
+        $actualOutput = Remove-RouterSshPortProxyFirewall
 
-            Should -Invoke Remove-NetFirewallRule `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $DisplayName -eq $expectedRuleName
-                }
-        }
+        # ASSERT
+        $actualOutput | Should -BeNullOrEmpty
     }
 }
