@@ -35,7 +35,7 @@ function Get-NetshPortProxyRules {
 
     $raw = & netsh interface portproxy show v4tov4 2>$null
     if (-not $raw) {
-        return @()
+        return
     }
 
     @($raw |
