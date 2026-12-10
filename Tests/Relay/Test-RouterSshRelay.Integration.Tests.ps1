@@ -53,12 +53,15 @@ Describe 'Test-RouterSshRelay' {
             RuleName = 'rule'
             Reason = 'Firewall rule present.' } }
 
+        # What a healthy router's sshd sends first; every scenario that gets past the banner stage uses it.
+        $script:sshBannerPayload = "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+
         # Every scenario is probed ONCE here and the tests below only assert on the result.
         #
         # Each probe costs real socket time (a refusal or an unread banner is seconds, not microseconds),
         # so probing per assertion made the suite spend most of its runtime repeating identical waits.
         #
-        $script:healthy = Invoke-ProbeAgainstResponder -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+        $script:healthy = Invoke-ProbeAgainstResponder -Payload $script:sshBannerPayload
         $script:nonSsh = Invoke-ProbeAgainstResponder -Payload "HTTP/1.1 200 OK`r`n"
         $script:closed = Invoke-ProbeAgainstResponder -Payload ''
 
@@ -129,6 +132,25 @@ Describe 'Test-RouterSshRelay' {
             # ASSERT
             $actualResult.ListenAddress | Should -Be $expectedAddress
             $actualResult.ListenPort | Should -Be $expectedPort
+        }
+
+        # An empty range is what makes the check fall back to WSL's saved subnet.
+        It 'leaves the firewall source range empty when none is given' {
+
+            # ARRANGE
+            $expectedPort = $script:healthy.Port
+
+            # ACT
+            $actualResult = $script:healthy.Result
+
+            # ASSERT
+            $actualResult.Ok | Should -BeTrue
+
+            Should -Invoke Test-RouterSshPortProxyFirewall `
+                -Scope Describe `
+                -ParameterFilter {
+                    $ListenPort -eq $expectedPort -and -not $WslNatRange
+                }
         }
     }
 
@@ -238,7 +260,7 @@ Describe 'Test-RouterSshRelay' {
                 RuleName = 'rule'
                 Reason = 'No inbound firewall rule.' } }
 
-            $script:firewallMissing = Invoke-ProbeAgainstResponder -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+            $script:firewallMissing = Invoke-ProbeAgainstResponder -Payload $script:sshBannerPayload
         }
 
         # The loopback probe passes here while every WSL client is dropped,
@@ -291,18 +313,11 @@ Describe 'Test-RouterSshRelay' {
 
         BeforeAll {
 
-            Mock Test-RouterSshPortProxyFirewall { [PSCustomObject] @{
-                Ok = $true
-                RuleName = 'rule'
-                Reason = 'Firewall rule present.' } }
-
             $script:suppliedRange = '10.20.30.0/24'
 
             $script:rangeSupplied = Invoke-ProbeAgainstResponder `
-                -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n" `
+                -Payload $script:sshBannerPayload `
                 -WslNatRange $script:suppliedRange
-
-            $script:rangeOmitted = Invoke-ProbeAgainstResponder -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
         }
 
         # Judged against the default subnet instead, such a rule fails the scope check on a working relay.
@@ -324,27 +339,6 @@ Describe 'Test-RouterSshRelay' {
                 -Exactly `
                 -ParameterFilter {
                     $ListenPort -eq $expectedPort -and $WslNatRange -eq $expectedRange
-                }
-        }
-
-        # An empty range is what makes the check fall back to WSL's saved subnet.
-        It 'leaves the range empty when none is given' {
-
-            # ARRANGE
-            $expectedPort = $script:rangeOmitted.Port
-
-            # ACT
-            $actualResult = $script:rangeOmitted.Result
-
-            # ASSERT
-            $actualResult.Ok | Should -BeTrue
-
-            Should -Invoke Test-RouterSshPortProxyFirewall `
-                -Scope Context `
-                -Times 1 `
-                -Exactly `
-                -ParameterFilter {
-                    $ListenPort -eq $expectedPort -and -not $WslNatRange
                 }
         }
     }
