@@ -1,7 +1,7 @@
 <#
 .NOTES
     Do not run this file directly;
-    it is dot-sourced by provision.ps1.
+    it is dot-sourced by the module psm1.
 #>
 
 # ---------------------------------------------------------------------------
@@ -13,30 +13,38 @@
 #   but the firewall silently drops inbound TCP from WSL,
 #   surfacing later as the "Connection timed out during banner exchange" Ansible UNREACHABLE.
 #
-#   Scoped by REMOTE ADDRESS (the WSL NAT range), NOT by interface.
+#   WHY THE SCOPE IS WSL'S OWN NETWORK.
 #
-#   An earlier -InterfaceAlias scope pinned the rule to the WSL adapter's interface GUID,
-#   which WSL regenerates across `wsl --shutdown`, host reboots, and feature toggles -
-#   stranding the rule on a dead GUID so the live adapter's inbound 2222 fell through to default-deny,
-#   and forcing a re-provision just to rebind it.
+#   The portproxy listens on every host address, including the WiFi one,
+#   and the router behind it takes password logins.
 #
-#   WSL2's NAT subnet always sits inside 172.16.0.0/12,
-#   while the host's real LAN and the router's Internal-switch subnet do not,
-#   so scoping the allow to that range keeps the router's password-auth SSH off the physical LAN
-#   AND survives adapter GUID churn with no re-provision -
-#   the rule has nothing volatile to go stale against.
+#   So the allow admits only connections from WSL's NAT subnet (remote address)
+#   to the host's gateway address on it (local address).
 #
-#   Trade-off: scope is by source-IP range rather than ingress interface,
-#   so any 172.16/12 peer (in practice only WSL) is allowed,
-#   and a host that also joins a 172.16/12 network would widen it -
-#   pass -WslNatRange to narrow the range if that applies.
+#   A client on the host's LAN connects to the host's LAN address, so it never matches.
 #
-#   Refreshed (delete + re-add) on every run so the rule always carries the current scope;
-#   this also migrates any older interface-pinned rule left by a previous version to the range-scoped form.
+#   One that spoofs a WSL source address cannot finish the TCP handshake:
+#   the host's reply goes to the WSL adapter, not back to it.
 #
-#   No-op on hosts without a WSL adapter installed;
-#   the rest of the provisioner stays usable on Linux/Mac developer boxes
-#   that exercise these helpers via Pester.
+#   A broad private range such as 172.16.0.0/12 is not safe:
+#   public networks hand out addresses from it.
+#
+#   Both addresses come from WSL's saved network (Get-WslNatNetwork),
+#   which holds while WSL is stopped,
+#   so the rule is laid whether or not the WSL VM happens to be running.
+#
+#   Not scoped by interface:
+#   WSL regenerates its adapter's GUID across `wsl --shutdown` and reboots,
+#   which would strand an interface-pinned rule.
+#
+#   When WSL moves to another network, the rule goes stale;
+#   Test-RouterSshPortProxyFirewall reports that, and re-laying the relay fixes it.
+#
+#   Refreshed (delete + re-add) on every run, so the rule always carries the current scope;
+#   this also migrates rules laid with an older, broader scope.
+#
+#   Skipped when WSL has never created its NAT network:
+#   there is no WSL client to admit and no network to scope to.
 # ---------------------------------------------------------------------------
 
 function Set-RouterSshPortProxyFirewall {
@@ -48,46 +56,44 @@ function Set-RouterSshPortProxyFirewall {
         #
         [int] $ListenPort = 2222,
 
-        # Source-IP range the allow is scoped to.
+        # Source subnet the allow is scoped to.
         #
-        # Defaults to the private range WSL2's NAT always allocates from;
-        # narrow it if the host also lives on a 172.16/12 network.
+        # Defaults to WSL's saved NAT subnet;
+        # pass one only to override it.
         #
-        [string] $WslNatRange = '172.16.0.0/12'
+        [string] $WslNatRange
     )
 
-    # The rule is pointless without WSL,
-    # and New-NetFirewallRule does not exist on Linux/Mac at all.
-    #
-    # The rule's scope does not depend on the adapter,
-    # which is what makes it reboot-durable.
-    #
-    if (-not (Test-WslAdapterPresence)) {
+    $scope = Get-RouterSshFirewallScope -WslNatRange $WslNatRange
+
+    if (-not $scope) {
 
         Write-Host (
-            "  [firewall] no vEthernet (WSL*) adapter found; " +
-            "skipping firewall rule (WSL probably not installed).")
+            "  [firewall] WSL has not created its NAT network on this host; " +
+            "skipping the firewall rule. Start WSL once and re-lay the relay.")
 
         return
     }
 
     $ruleName = Get-RouterSshPortProxyFirewallRuleName -ListenPort $ListenPort
 
-    # Delete any existing same-named rule before re-adding
-    # so the rule always carries the current range scope -
-    # and any older interface-pinned rule from a previous version is migrated to it.
-    $existing = Get-NetFirewallRule `
-        -DisplayName $ruleName `
-        -ErrorAction SilentlyContinue
+    $scopeText = Format-FirewallAddressScope `
+        -RemoteAddress $scope.RemoteAddress `
+        -LocalAddress $scope.LocalAddress
 
-    if ($existing) {
+    # Clear before laying, so the rule always carries the current scope
+    # and no rule under the earlier name keeps admitting a broader one.
+    $removedNames = Clear-RouterSshPortProxyFirewallRules -ListenPort $ListenPort
 
-        Write-Host "  [firewall] inbound rule '$ruleName' present; refreshing to scope it to $WslNatRange."
-        Remove-NetFirewallRule -DisplayName $ruleName
+    if ($removedNames.Count -gt 0) {
+
+        Write-Host (
+            "  [firewall] removed '$($removedNames -join "', '")'; " +
+            "laying '$ruleName' $scopeText (WSL NAT network).")
     }
     else {
 
-        Write-Host "  [firewall] adding inbound TCP/$ListenPort allow from $WslNatRange (WSL NAT range)"
+        Write-Host "  [firewall] adding inbound TCP/$ListenPort allow $scopeText (WSL NAT network)"
     }
 
     New-NetFirewallRule `
@@ -96,6 +102,7 @@ function Set-RouterSshPortProxyFirewall {
         -LocalPort $ListenPort `
         -Protocol TCP `
         -Action Allow `
-        -RemoteAddress $WslNatRange |
+        -RemoteAddress $scope.RemoteAddress `
+        -LocalAddress $scope.LocalAddress |
         Out-Null
 }

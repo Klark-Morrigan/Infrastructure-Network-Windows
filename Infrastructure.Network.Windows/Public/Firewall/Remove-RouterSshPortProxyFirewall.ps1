@@ -1,7 +1,7 @@
 <#
 .NOTES
     Do not run this file directly;
-    it is dot-sourced by deprovision.ps1.
+    it is dot-sourced by the module psm1.
 #>
 
 # ---------------------------------------------------------------------------
@@ -13,7 +13,8 @@
 #   so the firewall surface is torn down symmetrically with the portproxy itself
 #   rather than lingering after the router is gone.
 #
-#   The rule is found by the same port-keyed name the setter gives it.
+#   The rule is found by the same port-keyed name the setter gives it,
+#   and a rule left under the earlier name goes with it.
 #
 #   ListenPort defaults to 2222, the same default the setter uses.
 #
@@ -23,10 +24,8 @@
 #   Remove-RouterSshRelay owns that decision;
 #   this function removes the rule when asked.
 #
-#   Gated on a WSL adapter being present, mirroring the setter:
-#   the rule is only ever created when WSL is installed,
-#   the Windows Firewall cmdlets do not exist off-Windows,
-#   and a Windows dev box without WSL has no rule to remove.
+#   Not gated on WSL: a rule left behind after WSL is gone still admits traffic,
+#   so whatever exists is removed.
 #
 #   Idempotent: absent rule -> logs and returns.
 # ---------------------------------------------------------------------------
@@ -41,27 +40,13 @@ function Remove-RouterSshPortProxyFirewall {
         [int] $ListenPort = 2222
     )
 
-    if (-not (Test-WslAdapterPresence)) {
+    $removedNames = Clear-RouterSshPortProxyFirewallRules -ListenPort $ListenPort
 
-        Write-Host (
-            "  [firewall] no vEthernet (WSL*) adapter found; " +
-            "skipping firewall removal (WSL probably not installed).")
+    if ($removedNames.Count -eq 0) {
 
+        Write-Host "  [firewall] no inbound rule for the TCP/$ListenPort relay - nothing to remove."
         return
     }
 
-    $ruleName = Get-RouterSshPortProxyFirewallRuleName -ListenPort $ListenPort
-
-    $existing = Get-NetFirewallRule `
-        -DisplayName $ruleName `
-        -ErrorAction SilentlyContinue
-
-    if (-not $existing) {
-
-        Write-Host "  [firewall] no inbound rule '$ruleName' - nothing to remove."
-        return
-    }
-
-    Write-Host "  [firewall] removing inbound rule '$ruleName'."
-    Remove-NetFirewallRule -DisplayName $ruleName
+    Write-Host "  [firewall] removed inbound rule '$($removedNames -join "', '")'."
 }

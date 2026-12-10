@@ -2,38 +2,17 @@ BeforeAll {
 
     # The firewall check reads host firewall state, which differs per machine and has its own suite,
     # so it is stubbed and mocked per scenario.
-    function Test-RouterSshPortProxyFirewall { param([int] $ListenPort) }
+    function Test-RouterSshPortProxyFirewall { param([int] $ListenPort, [string] $WslNatRange) }
 
+    # The connect and the banner read run for real: they are the wire behaviour under test.
+    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Relay\Connect-TcpClient.ps1"
+    . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Relay\Read-SshBanner.ps1"
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Public\Relay\Test-RouterSshRelay.ps1"
 
-    # These tests drive REAL loopback sockets rather than mocking TcpClient.
-    #
-    # The whole value of this function is what actually happens on the wire -
-    # a mocked socket would assert the test's own fiction
-    # and prove nothing about the failure mode the probe exists to catch.
-    #
     # Hence the Integration name:
-    # they need no Docker and run in the normal suite,
+    # these suites need no Docker and run in the normal suite,
     # but they are not unit tests and their cost is real socket time, not CPU.
-
-    # A listener that is Start()ed but never Accept()s.
-    #
-    # The OS completes the TCP handshake from the backlog,
-    # so a client connects successfully and then waits forever for data -
-    # which is EXACTLY the stale-forwarding signature:
-    # iphlpsvc accepts on the host and never delivers the onward hop.
-    #
-    # No background thread needed for this one.
-    #
-    function New-SilentListener {
-
-        $listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback,
-            0)
-
-        $listener.Start()
-        return $listener
-    }
+    . "$PSScriptRoot\TcpTestPeers.ps1"
 
     # Probes a listener that accepts one connection and writes $Payload
     # (or closes immediately when $Payload is empty),
@@ -44,78 +23,24 @@ BeforeAll {
     # so every caller repeated the same create / try / finally around a single Test-RouterSshRelay.
     #
     function Invoke-ProbeAgainstResponder {
-        param([string] $Payload)
+        param([string] $Payload, [string] $WslNatRange)
 
-        $listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback,
-            0)
-
-        $listener.Start()
-
-        # $using: rather than -ArgumentList:
-        # a thread job runs in-process,
-        # so the listener object crosses by reference with no serialization,
-        # and it keeps PSScriptAnalyzer's new-runspace scope rule satisfied without a suppression.
-        $job = Start-ThreadJob -ScriptBlock {
-
-            $client = ($using:listener).AcceptTcpClient()
-            $stream = $client.GetStream()
-            $payloadIn = $using:Payload
-
-            if ($payloadIn) {
-
-                $bytes = [System.Text.Encoding]::ASCII.GetBytes($payloadIn)
-
-                $stream.Write(
-                    $bytes,
-                    0,
-                    $bytes.Length)
-
-                $stream.Flush()
-            }
-
-            # Closing without writing is the "connection closed without a banner" case;
-            # closing after writing is harmless (the probe has already read what it needs).
-            $client.Close()
-        }
+        $responder = Start-OneShotResponder -Payload $Payload
 
         try {
 
-            $port = $listener.LocalEndpoint.Port
-
             return [PSCustomObject] @{
-                Port = $port
+                Port = $responder.Port
                 Result = Test-RouterSshRelay `
-                    -ListenPort $port `
-                    -TimeoutSeconds 5
+                    -ListenPort $responder.Port `
+                    -TimeoutSeconds 5 `
+                    -WslNatRange $WslNatRange
             }
         }
         finally {
 
-            $job |
-                Remove-Job `
-                    -Force `
-                    -ErrorAction SilentlyContinue
-
-            $listener.Stop()
+            Stop-OneShotResponder -Responder $responder
         }
-    }
-
-    # A port nothing is listening on.
-    #
-    # Bind an ephemeral port, note it, then release it -
-    # far more reliable than hoping a hardcoded port is free.
-    #
-    function Get-UnusedPort {
-
-        $probe = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback,
-            0)
-
-        $probe.Start()
-        $port = $probe.LocalEndpoint.Port
-        $probe.Stop()
-        return $port
     }
 }
 
@@ -128,12 +53,15 @@ Describe 'Test-RouterSshRelay' {
             RuleName = 'rule'
             Reason = 'Firewall rule present.' } }
 
+        # What a healthy router's sshd sends first; every scenario that gets past the banner stage uses it.
+        $script:sshBannerPayload = "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+
         # Every scenario is probed ONCE here and the tests below only assert on the result.
         #
         # Each probe costs real socket time (a refusal or an unread banner is seconds, not microseconds),
         # so probing per assertion made the suite spend most of its runtime repeating identical waits.
         #
-        $script:healthy = Invoke-ProbeAgainstResponder -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+        $script:healthy = Invoke-ProbeAgainstResponder -Payload $script:sshBannerPayload
         $script:nonSsh = Invoke-ProbeAgainstResponder -Payload "HTTP/1.1 200 OK`r`n"
         $script:closed = Invoke-ProbeAgainstResponder -Payload ''
 
@@ -144,7 +72,8 @@ Describe 'Test-RouterSshRelay' {
         # A short budget can expire at the same instant the refusal arrives
         # and mask the fault path entirely.
         #
-        $script:refused = Test-RouterSshRelay -ListenPort (Get-UnusedPort)
+        $script:refused = Test-RouterSshRelay `
+            -ListenPort (Get-UnusedPort)
 
         # Kept open for the whole Describe:
         # unlike the responder it serves any number of probes,
@@ -203,6 +132,25 @@ Describe 'Test-RouterSshRelay' {
             # ASSERT
             $actualResult.ListenAddress | Should -Be $expectedAddress
             $actualResult.ListenPort | Should -Be $expectedPort
+        }
+
+        # An empty range is what makes the check fall back to WSL's saved subnet.
+        It 'leaves the firewall source range empty when none is given' {
+
+            # ARRANGE
+            $expectedPort = $script:healthy.Port
+
+            # ACT
+            $actualResult = $script:healthy.Result
+
+            # ASSERT
+            $actualResult.Ok | Should -BeTrue
+
+            Should -Invoke Test-RouterSshPortProxyFirewall `
+                -Scope Describe `
+                -ParameterFilter {
+                    $ListenPort -eq $expectedPort -and -not $WslNatRange
+                }
         }
     }
 
@@ -312,7 +260,7 @@ Describe 'Test-RouterSshRelay' {
                 RuleName = 'rule'
                 Reason = 'No inbound firewall rule.' } }
 
-            $script:firewallMissing = Invoke-ProbeAgainstResponder -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+            $script:firewallMissing = Invoke-ProbeAgainstResponder -Payload $script:sshBannerPayload
         }
 
         # The loopback probe passes here while every WSL client is dropped,
@@ -357,6 +305,40 @@ Describe 'Test-RouterSshRelay' {
                 -Scope Context `
                 -ParameterFilter {
                     $ListenPort -eq $expectedPort
+                }
+        }
+    }
+
+    Context 'rule laid with a supplied source range' {
+
+        BeforeAll {
+
+            $script:suppliedRange = '10.20.30.0/24'
+
+            $script:rangeSupplied = Invoke-ProbeAgainstResponder `
+                -Payload $script:sshBannerPayload `
+                -WslNatRange $script:suppliedRange
+        }
+
+        # Judged against the default subnet instead, such a rule fails the scope check on a working relay.
+        It 'checks the rule against the supplied range' {
+
+            # ARRANGE
+            $expectedPort = $script:rangeSupplied.Port
+            $expectedRange = $script:suppliedRange
+
+            # ACT
+            $actualResult = $script:rangeSupplied.Result
+
+            # ASSERT
+            $actualResult.Ok | Should -BeTrue
+
+            Should -Invoke Test-RouterSshPortProxyFirewall `
+                -Scope Context `
+                -Times 1 `
+                -Exactly `
+                -ParameterFilter {
+                    $ListenPort -eq $expectedPort -and $WslNatRange -eq $expectedRange
                 }
         }
     }

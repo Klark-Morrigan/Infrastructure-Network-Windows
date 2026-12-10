@@ -1,4 +1,5 @@
 BeforeAll {
+
     # The resolve itself belongs to Test-DnsProbeName and is tested there;
     # what this wrapper owns is that the caller's resolver reaches it.
     function Test-DnsProbeName { param([string] $Server) }
@@ -9,20 +10,44 @@ BeforeAll {
 Describe 'Test-IcsDnsReachable' {
 
     It 'probes the caller''s resolver verbatim' {
+
+        # ARRANGE
         Mock Test-DnsProbeName { $true }
 
-        Test-IcsDnsReachable -Server '10.20.30.40' | Should -BeTrue
-        Should -Invoke Test-DnsProbeName -Times 1 -Exactly `
-            -ParameterFilter { $Server -eq '10.20.30.40' }
+        # ACT
+        $actualResult = Test-IcsDnsReachable -Server '10.20.30.40'
+
+        # ASSERT
+        $actualResult | Should -BeTrue
+
+        Should -Invoke Test-DnsProbeName `
+            -Times 1 `
+            -Exactly `
+            -ParameterFilter {
+                $Server -eq '10.20.30.40'
+            }
     }
 
     It 'passes the probe result through unchanged' {
+
+        # ARRANGE
         Mock Test-DnsProbeName { $false }
 
-        Test-IcsDnsReachable -Server '192.168.137.1' | Should -BeFalse
+        # ACT
+        $actualResult = Test-IcsDnsReachable -Server '192.168.137.1'
+
+        # ASSERT
+        $actualResult | Should -BeFalse
     }
 
     It 'requires a resolver - the host-side question has its own function' {
-        { Test-IcsDnsReachable -Server '' } | Should -Throw
+
+        # ARRANGE
+
+        # ACT
+        $actualCall = { Test-IcsDnsReachable -Server '' }
+
+        # ASSERT
+        $actualCall | Should -Throw
     }
 }

@@ -31,10 +31,18 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-. "$PSScriptRoot\Private\Adapter\Test-WslAdapterPresence.ps1"
 . "$PSScriptRoot\Private\Dns\Get-DnsProbeName.ps1"
 . "$PSScriptRoot\Private\Dns\Test-DnsProbeName.ps1"
+. "$PSScriptRoot\Private\Firewall\Clear-RouterSshPortProxyFirewallRules.ps1"
+. "$PSScriptRoot\Private\Firewall\ConvertTo-Ipv4MaskNotation.ps1"
+. "$PSScriptRoot\Private\Firewall\Format-FirewallAddressScope.ps1"
+. "$PSScriptRoot\Private\Firewall\Get-RouterSshFirewallScope.ps1"
+. "$PSScriptRoot\Private\Firewall\Get-RouterSshPortProxyFirewallLegacyRuleName.ps1"
 . "$PSScriptRoot\Private\Firewall\Get-RouterSshPortProxyFirewallRuleName.ps1"
+. "$PSScriptRoot\Private\Firewall\Test-FirewallAddressFilterScope.ps1"
+. "$PSScriptRoot\Private\Relay\Connect-TcpClient.ps1"
+. "$PSScriptRoot\Private\Relay\Read-SshBanner.ps1"
+. "$PSScriptRoot\Private\Wsl\Get-WslNatNetwork.ps1"
 
 . "$PSScriptRoot\Public\Adapter\Get-WirelessNetAdapter.ps1"
 . "$PSScriptRoot\Public\Ics\Get-IcsDnsFailureDiagnostics.ps1"
