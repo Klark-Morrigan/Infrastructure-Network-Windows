@@ -64,7 +64,8 @@ Four private functions keep the setter, the remover and the check in agreement:
 
 - `Get-RouterSshFirewallScope` works out the scope once (a supplied range, else WSL's saved network),
   so the check compares the rule against exactly what the setter lays.
-  Pass the same `-WslNatRange` to both when a rule was laid with one.
+  Pass the same `-WslNatRange` to both when a rule was laid with one;
+  `Set-RouterSshRelay` and `Test-RouterSshRelay` take it too and pass it on.
 - `Get-RouterSshPortProxyFirewallRuleName` is the rule's name,
   and `Get-RouterSshPortProxyFirewallLegacyRuleName` the one rules carried up to 1.6.0.
 - `Clear-RouterSshPortProxyFirewallRules` removes the rule under either name.
@@ -78,8 +79,8 @@ Four private functions keep the setter, the remover and the check in agreement:
 | Function | What it does |
 |---|---|
 | `Remove-RouterSshRelay` | Teardown counterpart: removes the portproxy (keyed on the router connect IP), then its firewall companion (keyed on the listen port) once no portproxy listens on that port. The rule serves every relay on its port, so tearing down one router must not cut off another. Both inner removers are idempotent and best-effort. |
-| `Set-RouterSshRelay` | Composes `Set-RouterSshPortProxy` + `Set-RouterSshPortProxyFirewall` as one inseparable pair, so a caller cannot lay the portproxy and forget the firewall (the silent "banner exchange timeout" footgun). `-FirewallOnly` lays just the firewall half for the pre-VM phase, where the inbound allow is pre-laid before the router IP is known. |
-| `Test-RouterSshRelay` | Actively probes the relay and returns `{Ok, Stage, Banner, Reason}`. An active probe rather than a `netsh` read because the failure it catches is invisible to configuration inspection: an ICS toggle regenerates the Internal vSwitch and strands iphlpsvc on the old network generation, so the portproxy entry still reads back perfectly while its onward hop is dead. `Stage` separates *nothing listening* (`Connect`) from *listening but not forwarding* (`Banner`) from *forwarding but the firewall rule is missing, disabled or scoped to another network* (`Firewall`, via `Test-RouterSshPortProxyFirewall`). Probes the listener, not the router's IP - connecting straight to the router bypasses the relay and would report healthy while every WSL-side consumer is broken. **Prefer the bash sibling where it applies** - see the note below. |
+| `Set-RouterSshRelay` | Composes `Set-RouterSshPortProxy` + `Set-RouterSshPortProxyFirewall` as one inseparable pair, so a caller cannot lay the portproxy and forget the firewall (the silent "banner exchange timeout" footgun). `-FirewallOnly` lays just the firewall half for the pre-VM phase, where the inbound allow is pre-laid before the router IP is known. `-WslNatRange` is passed on to the firewall setter in both sets. |
+| `Test-RouterSshRelay` | Actively probes the relay and returns `{Ok, Stage, Banner, Reason}`. An active probe rather than a `netsh` read because the failure it catches is invisible to configuration inspection: an ICS toggle regenerates the Internal vSwitch and strands iphlpsvc on the old network generation, so the portproxy entry still reads back perfectly while its onward hop is dead. `Stage` separates *nothing listening* (`Connect`) from *listening but not forwarding* (`Banner`) from *forwarding but the firewall rule is missing, disabled or scoped to another network* (`Firewall`, via `Test-RouterSshPortProxyFirewall`). Probes the listener, not the router's IP - connecting straight to the router bypasses the relay and would report healthy while every WSL-side consumer is broken. Takes the same `-WslNatRange` as `Set-RouterSshRelay`, for a relay laid with one. **Prefer the bash sibling where it applies** - see the note below. |
 
 > **`Test-RouterSshRelay` is the host-side half of a pair.** Common-Ansible
 > ships [`ops/virtual-machines/_assert-router-reachable.sh`](https://github.com/Klark-Morrigan/Common-Ansible/blob/master/ops/virtual-machines/_assert-router-reachable.sh),

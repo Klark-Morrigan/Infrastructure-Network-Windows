@@ -35,6 +35,10 @@ index below. Changes prior to 0.4.0 live in the git history and the tag list.
 
 - `Set-RouterSshPortProxyFirewall` scopes the relay's inbound allow from WSL's NAT subnet to the host's gateway address on it (for example `172.29.96.0/20` to `172.29.96.1`), read from the network WSL saves under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss`. Up to 1.6.0 it admitted all of `172.16.0.0/12`, which public networks hand out, so on such a network any client could reach the router's password SSH through the portproxy. Re-laying the relay migrates an existing rule; `-WslNatRange` still overrides the subnet.
 
+### Added
+
+- `Set-RouterSshRelay -WslNatRange` and `Test-RouterSshRelay -WslNatRange` pass a supplied source subnet on to the firewall setter and the firewall check. Without them a relay could not be laid with a supplied range, and the probe judged such a rule against WSL's saved subnet, reporting a working relay as broken.
+
 ### Changed
 
 - `Test-RouterSshPortProxyFirewall` also fails when the rule's scope is not the one the setter lays, naming both. That catches a rule still carrying the old range, and one left behind when WSL moves to another network. It takes the setter's `-WslNatRange`, so a rule laid with a supplied range is judged against that range.

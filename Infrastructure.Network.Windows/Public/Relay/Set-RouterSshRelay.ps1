@@ -16,8 +16,8 @@
 #   the portproxy and forget the firewall - the bug this guards against.
 #
 #   Both inner calls are idempotent delete+re-adds, so re-invoking when
-#   nothing changed is harmless, and the firewall half no-ops on hosts
-#   without a WSL adapter.
+#   nothing changed is harmless, and the firewall half is skipped on hosts
+#   where WSL has never created its NAT network.
 #
 #   Ports use the inner functions' defaults (host 2222 -> router 22). A
 #   caller needing to override the listen port must add a -ListenPort
@@ -49,7 +49,16 @@ function Set-RouterSshRelay {
         # pre-laid ahead of the portproxy. Mutually exclusive with
         # -ConnectAddress via parameter sets.
         [Parameter(Mandatory, ParameterSetName = 'FirewallOnly')]
-        [switch] $FirewallOnly
+        [switch] $FirewallOnly,
+
+        # Source subnet the firewall allow is scoped to, in both sets.
+        #
+        # Defaults to WSL's saved NAT subnet;
+        # pass one only to override it,
+        # and pass the same one to Test-RouterSshRelay.
+        #
+        [Parameter()]
+        [string] $WslNatRange
     )
 
     # Portproxy needs a connect target, so it is laid only in the Full
@@ -57,5 +66,7 @@ function Set-RouterSshRelay {
     if ($PSCmdlet.ParameterSetName -eq 'Full') {
         Set-RouterSshPortProxy -ConnectAddress $ConnectAddress
     }
-    Set-RouterSshPortProxyFirewall
+
+    # Forwarded even when empty: the firewall setter reads an empty range as "use WSL's saved subnet".
+    Set-RouterSshPortProxyFirewall -WslNatRange $WslNatRange
 }

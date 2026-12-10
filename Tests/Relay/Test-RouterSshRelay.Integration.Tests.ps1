@@ -2,7 +2,7 @@ BeforeAll {
 
     # The firewall check reads host firewall state, which differs per machine and has its own suite,
     # so it is stubbed and mocked per scenario.
-    function Test-RouterSshPortProxyFirewall { param([int] $ListenPort) }
+    function Test-RouterSshPortProxyFirewall { param([int] $ListenPort, [string] $WslNatRange) }
 
     # The connect and the banner read run for real: they are the wire behaviour under test.
     . "$PSScriptRoot\..\..\Infrastructure.Network.Windows\Private\Relay\Connect-TcpClient.ps1"
@@ -23,7 +23,7 @@ BeforeAll {
     # so every caller repeated the same create / try / finally around a single Test-RouterSshRelay.
     #
     function Invoke-ProbeAgainstResponder {
-        param([string] $Payload)
+        param([string] $Payload, [string] $WslNatRange)
 
         $responder = Start-OneShotResponder -Payload $Payload
 
@@ -33,7 +33,8 @@ BeforeAll {
                 Port = $responder.Port
                 Result = Test-RouterSshRelay `
                     -ListenPort $responder.Port `
-                    -TimeoutSeconds 5
+                    -TimeoutSeconds 5 `
+                    -WslNatRange $WslNatRange
             }
         }
         finally {
@@ -282,6 +283,68 @@ Describe 'Test-RouterSshRelay' {
                 -Scope Context `
                 -ParameterFilter {
                     $ListenPort -eq $expectedPort
+                }
+        }
+    }
+
+    Context 'rule laid with a supplied source range' {
+
+        BeforeAll {
+
+            Mock Test-RouterSshPortProxyFirewall { [PSCustomObject] @{
+                Ok = $true
+                RuleName = 'rule'
+                Reason = 'Firewall rule present.' } }
+
+            $script:suppliedRange = '10.20.30.0/24'
+
+            $script:rangeSupplied = Invoke-ProbeAgainstResponder `
+                -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n" `
+                -WslNatRange $script:suppliedRange
+
+            $script:rangeOmitted = Invoke-ProbeAgainstResponder -Payload "SSH-2.0-OpenSSH_9.6p1 Ubuntu`r`n"
+        }
+
+        # Judged against the default subnet instead, such a rule fails the scope check on a working relay.
+        It 'checks the rule against the supplied range' {
+
+            # ARRANGE
+            $expectedPort = $script:rangeSupplied.Port
+            $expectedRange = $script:suppliedRange
+
+            # ACT
+            $actualResult = $script:rangeSupplied.Result
+
+            # ASSERT
+            $actualResult.Ok | Should -BeTrue
+
+            Should -Invoke Test-RouterSshPortProxyFirewall `
+                -Scope Context `
+                -Times 1 `
+                -Exactly `
+                -ParameterFilter {
+                    $ListenPort -eq $expectedPort -and $WslNatRange -eq $expectedRange
+                }
+        }
+
+        # An empty range is what makes the check fall back to WSL's saved subnet.
+        It 'leaves the range empty when none is given' {
+
+            # ARRANGE
+            $expectedPort = $script:rangeOmitted.Port
+
+            # ACT
+            $actualResult = $script:rangeOmitted.Result
+
+            # ASSERT
+            $actualResult.Ok | Should -BeTrue
+
+            Should -Invoke Test-RouterSshPortProxyFirewall `
+                -Scope Context `
+                -Times 1 `
+                -Exactly `
+                -ParameterFilter {
+                    $ListenPort -eq $expectedPort -and -not $WslNatRange
                 }
         }
     }

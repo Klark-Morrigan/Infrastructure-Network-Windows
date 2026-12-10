@@ -114,7 +114,18 @@ function Test-RouterSshRelay {
         #
         [Parameter()]
         [ValidateRange(1, 120)]
-        [int] $TimeoutSeconds = 5
+        [int] $TimeoutSeconds = 5,
+
+        # The source subnet the firewall rule was laid with,
+        # when Set-RouterSshRelay was given one.
+        #
+        # Omit it for a rule laid from WSL's saved NAT subnet.
+        #
+        # Without it a rule laid with another range reads as scoped to the wrong network,
+        # and a working relay is reported broken.
+        #
+        [Parameter()]
+        [string] $WslNatRange
     )
 
     $timeoutMs = $TimeoutSeconds * 1000
@@ -217,7 +228,9 @@ function Test-RouterSshRelay {
         # Checked last: a relay that does not forward is the more basic fault,
         # and re-laying it lays the firewall rule too.
         $result.Stage = 'Firewall'
-        $firewall = Test-RouterSshPortProxyFirewall -ListenPort $ListenPort
+        $firewall = Test-RouterSshPortProxyFirewall `
+            -ListenPort $ListenPort `
+            -WslNatRange $WslNatRange
 
         if (-not $firewall.Ok) {
 
